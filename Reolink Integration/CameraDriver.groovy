@@ -1,10 +1,12 @@
 /**
  * Reolink Camera (Component Driver)
- * Version: 1.6.24
+ * Version: 1.6.25
  *
  * No HTTP of its own: everything goes through parent.componentX(this, ...), using the sourceId
  * and channel data values.
  *
+ * v1.6.25 -- Set Spotlight "motion brightness only" (light alert level) and spotlightMotionBrightness
+ *            attribute (contributed by PJ).
  * v1.6.24 -- Set Spotlight adds night smart, on at night, schedule (from/to) and brightness; new
  *            spotlightMode, spotlightSchedule and spotlightBrightness attributes (contributed by PJ).
  * v1.6.23 -- Version sync (dark mode button fix is in the app).
@@ -71,13 +73,9 @@ metadata {
         attribute "spotlight", "enum", ["on", "off"]
         attribute "spotlightAuto", "enum", ["on", "off"]
         attribute "spotlightBrightness", "number"
+        attribute "spotlightMotionBrightness", "number"
         attribute "spotlightMode", "string"
         attribute "spotlightSchedule", "string"
-        attribute "spotlightMotion", "enum", ["stay on", "flash"]
-        attribute "spotlightMotionBrightness", "number"
-        attribute "spotlightMotionOnSeconds", "number"
-        attribute "spotlightMotionFlashSeconds", "number"
-        attribute "spotlightMotionTriggers", "string"
         attribute "manualRecord", "enum", ["on", "off"]
         attribute "nightVision", "enum", ["auto", "on", "off"]
         attribute "siren", "enum", ["on", "off"]
@@ -99,18 +97,10 @@ metadata {
             [name: "name", type: "STRING", description: "Optional, used by save here"]]
         command "setSpotlight", [[name: "mode", type: "ENUM",
             description: "Auto on/off: whether motion turns the light on at night. Night smart, on at night and schedule pick the camera's mode.",
-            constraints: ["on", "off", "auto on", "auto off", "night smart", "on at night", "schedule", "brightness only"]],
-            [name: "brightness", type: "NUMBER", description: "Optional, 1 to 100 (%). Manual and on-at-night level"],
+            constraints: ["on", "off", "auto on", "auto off", "night smart", "on at night", "schedule", "brightness only", "motion brightness only"]],
+            [name: "brightness", type: "NUMBER", description: "Optional, 1 to 100 (%). Manual and on-at-night level; with motion brightness only, the level when motion turns the light on"],
             [name: "from", type: "STRING", description: "Schedule only, optional, HH:mm"],
             [name: "to", type: "STRING", description: "Schedule only, optional, HH:mm"]]
-        command "setSpotlightMotion", [[name: "action", type: "ENUM",
-            description: "What the light does when motion turns it on",
-            constraints: ["unchanged", "stay on", "flash"]],
-            [name: "brightness", type: "NUMBER", description: "Optional, 1 to 100 (%)"],
-            [name: "seconds", type: "NUMBER", description: "Optional, how long it stays on or flashes"],
-            [name: "triggers", type: "ENUM", description: "Which detections turn it on",
-            constraints: ["unchanged", "person, vehicle, pet", "person", "vehicle", "pet",
-                "person, vehicle", "person, pet", "vehicle, pet"]]]
         command "manualRecord", [[name: "state", type: "ENUM", constraints: ["on", "off"],
             description: "Record now. Stops by itself after the seconds below."],
             [name: "seconds", type: "NUMBER", description: "Optional, 1 to 600 (default 600)"]]
@@ -321,6 +311,11 @@ def setSpotlight(mode, brightness = null, from = null, to = null) {
         parent?.componentSetSpotlightBrightness(this, level, device.deviceNetworkId)
         return
     }
+    if (m == "motion brightness only") {
+        if (level == null) { log.warn "${device.displayName}: motion brightness only needs a brightness, 1 to 100"; return }
+        parent?.componentSetSpotlightMotionBrightness(this, level, device.deviceNetworkId)
+        return
+    }
     if (!(m in ["on", "off", "auto on", "auto off"])) { log.warn "${device.displayName}: unknown spotlight mode '${mode}'"; return }
     // Brightness first, so "on" comes on at the new level.
     if (level != null) parent?.componentSetSpotlightBrightness(this, level, device.deviceNetworkId)
@@ -346,25 +341,6 @@ private Map parseSchedule(from, to) {
         return null
     }
     return [StartHour: a[0], StartMin: a[1], EndHour: b[0], EndMin: b[1]]
-}
-
-def setSpotlightMotion(action, brightness = null, seconds = null, triggers = null) {
-    String act = action?.toString()?.toLowerCase()
-    if (act == "unchanged") act = null
-    if (act != null && !(act in ["stay on", "flash"])) { log.warn "${device.displayName}: unknown motion action '${action}'"; return }
-    Integer level = null, secs = null
-    if (brightness != null && brightness.toString().trim()) {
-        level = toWholeNumber(brightness, "brightness", 1)
-        if (level == null) return
-        level = Math.min(level, 100)
-    }
-    if (seconds != null && seconds.toString().trim()) {
-        secs = toWholeNumber(seconds, "seconds", 1)
-        if (secs == null) return
-    }
-    String trig = triggers?.toString()?.toLowerCase()
-    if (trig == "unchanged" || !trig) trig = null
-    parent?.componentSetSpotlightMotion(this, act, level, secs, trig, device.deviceNetworkId)
 }
 
 def setNightVision(mode) {
@@ -515,22 +491,17 @@ def receiveSpotlightBrightness(Integer level) {
     }
 }
 
-/**
- * The camera's confirmed light settings, as read or as accepted. Keys are optional:
- * schedule ("18:00-06:00"), motion ("stay on"/"flash"), motionBrightness, motionOnSeconds,
- * motionFlashSeconds, motionTriggers ("person, vehicle").
- */
-def receiveSpotlightSettings(Map s) {
-    if (!s) return
-    if (s.schedule != null) sendIfChanged("spotlightSchedule", s.schedule)
-    if (s.motion != null) sendIfChanged("spotlightMotion", s.motion)
-    if (s.motionTriggers != null) sendIfChanged("spotlightMotionTriggers", s.motionTriggers)
-    [motionBrightness: ["spotlightMotionBrightness", "%"], motionOnSeconds: ["spotlightMotionOnSeconds", "s"],
-     motionFlashSeconds: ["spotlightMotionFlashSeconds", "s"]].each { key, attr ->
-        if (s[key] != null && device.currentValue(attr[0])?.toString() != s[key].toString()) {
-            sendEvent(name: attr[0], value: s[key], unit: attr[1])
-        }
+/** The camera's confirmed brightness when motion turns the light on (1-100). */
+def receiveSpotlightMotionBrightness(Integer level) {
+    if (level == null) return
+    if (device.currentValue("spotlightMotionBrightness")?.toString() != level.toString()) {
+        sendEvent(name: "spotlightMotionBrightness", value: level, unit: "%")
     }
+}
+
+/** The camera's confirmed light schedule ("18:00-06:00"), as read or as accepted. */
+def receiveSpotlightSettings(Map s) {
+    if (s?.schedule != null) sendIfChanged("spotlightSchedule", s.schedule)
 }
 
 /** v1.6.6: called once the device confirms the change (failures are logged by the app). */

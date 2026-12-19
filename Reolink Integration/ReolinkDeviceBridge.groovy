@@ -1,11 +1,12 @@
 /**
  * Reolink Device Bridge (Internal Parent Driver)
- * Version: 1.6.24
+ * Version: 1.6.25
  *
  * Not user-facing. One per source, managed by the app. Holds the Baichuan TCP event subscription
  * (cmd_id 31) and is the parent of that source's Camera/Doorbell devices (Hubitat only nests
  * device-owned children). componentX() calls from children pass straight up to the app.
  *
+ * v1.6.25 -- Version sync; spotlight motion brightness passthrough.
  * v1.6.24 -- Version sync; spotlight brightness and mode passthroughs.
  * v1.6.23 -- Version sync (dark mode button fix is in the app).
  * v1.6.22 -- Version sync (doorbell ring fix is in the Doorbell driver).
@@ -135,8 +136,8 @@ def componentSavePreset(child, Integer presetId, String name, String dni = null)
 def componentSetSpotlight(child, Boolean on, String dni = null) { parent?.componentSetSpotlight(child, on, dni) }
 def componentSetSpotlightAuto(child, Boolean on, String dni = null) { parent?.componentSetSpotlightAuto(child, on, dni) }
 def componentSetSpotlightBrightness(child, Integer level, String dni = null) { parent?.componentSetSpotlightBrightness(child, level, dni) }
+def componentSetSpotlightMotionBrightness(child, Integer level, String dni = null) { parent?.componentSetSpotlightMotionBrightness(child, level, dni) }
 def componentSetSpotlightMode(child, Integer mode, Integer level, Map schedule, String dni = null) { parent?.componentSetSpotlightMode(child, mode, level, schedule, dni) }
-def componentSetSpotlightMotion(child, String action, Integer level, Integer seconds, String triggers, String dni = null) { parent?.componentSetSpotlightMotion(child, action, level, seconds, triggers, dni) }
 def componentSetNightVision(child, String mode, String dni = null) { parent?.componentSetNightVision(child, mode, dni) }
 def componentSetSiren(child, Boolean on, String dni = null) { parent?.componentSetSiren(child, on, dni) }
 def componentSetPir(child, Boolean on, String dni = null) { parent?.componentSetPir(child, on, dni) }
