@@ -4342,6 +4342,15 @@ def componentRefresh(child, String dni = null) {
             try { componentSetSpotlightAuto(c, null, effectiveDni) } catch (e) { logFull "Reolink ${effectiveDni}: spotlight mode read failed -- ${e.message}" }
         }
     }
+    if (c?.hasCommand("setSensitivity") && powerModeOf(c) == "wired") {
+        String readKey = "${effectiveDni}:settings".toString()
+        long nowMs = now()
+        Long last = SPOTLIGHT_READ_AT.get(readKey) as Long
+        if (last == null || nowMs - last >= SPOTLIGHT_READ_MIN_MS) {
+            SPOTLIGHT_READ_AT.put(readKey, nowMs)
+            try { readCameraSettings(c) } catch (e) { logFull "Reolink ${effectiveDni}: volume and sensitivity read failed -- ${e.message}" }
+        }
+    }
     pollChild([dni: effectiveDni])
 }
 
@@ -4802,6 +4811,113 @@ def componentSetSpotlightMotionBrightness(child, Integer level, String dni = nul
     c.receiveSpotlightMotionBrightness(level)
 }
 
+/** Whether the light flashes or stays on when motion turns it on (NewLightAlarm lightMode: 1 stay on, 0 flash). */
+def componentSetSpotlightMotionMode(child, Boolean flash, String dni = null) {
+    def c = resolveChild(child, dni)
+    def sourceId = c.getDataValue("sourceId") as Integer
+    def channel = c.getDataValue("channel") as Integer
+    def lightAlarm = settingBlock(reolinkApiCall(sourceId, "GetWhiteLed", [:], channel), "WhiteLed")?.NewLightAlarm
+    String mode = flash ? "flash" : "stay on"
+    if (!(lightAlarm instanceof Map)) {
+        log.warn "Reolink ${c.displayName}: motion light not set to ${mode} -- the camera returned no motion light settings"
+        return
+    }
+    Map alarm = new LinkedHashMap(lightAlarm as Map)
+    alarm.lightMode = flash ? 0 : 1
+    if (writeSetting(c, "SetWhiteLed", [WhiteLed: [channel: channel, NewLightAlarm: alarm]], "motion light", mode)) {
+        c.receiveSpotlightSettings([motionMode: mode])
+    }
+}
+
+/** Siren and two-way talk volume (AudioCfg "volume", 0-100). HTTP only. */
+def componentSetVolume(child, Integer level, String dni = null) {
+    def c = resolveChild(child, dni)
+    if (level == null || level < 0 || level > 100) {
+        log.warn "Reolink ${c.displayName}: volume must be 0 to 100 (got ${level})"
+        return
+    }
+    def channel = c.getDataValue("channel") as Integer
+    if (writeSetting(c, "SetAudioCfg", [AudioCfg: [channel: channel, volume: level]], "volume", level)) {
+        c.receiveCameraSettings([volume: level])
+    }
+}
+
+// Set Sensitivity type -> GetAiAlarm/SetAiAlarm ai_type
+@Field static final Map SENSITIVITY_AI_TYPES = [person: "people", vehicle: "vehicle", pet: "dog_cat"]
+
+/**
+ * Sensitivity on the Reolink app's scale: motion 1-50 (the camera stores 51 minus it), person, vehicle
+ * and pet 0-100. Partial writes; the camera keeps the other fields. Motion only on cameras that use
+ * newSens. HTTP only.
+ */
+def componentSetSensitivity(child, String type, Integer level, String dni = null) {
+    def c = resolveChild(child, dni)
+    boolean motion = type == "motion"
+    if (!motion && !SENSITIVITY_AI_TYPES.containsKey(type)) {
+        log.warn "Reolink ${c.displayName}: unknown sensitivity type '${type}'"
+        return
+    }
+    int min = motion ? 1 : 0, max = motion ? 50 : 100
+    if (level == null || level < min || level > max) {
+        log.warn "Reolink ${c.displayName}: ${type} sensitivity must be ${min} to ${max} (got ${level})"
+        return
+    }
+    if (readSensitivity(c, type) == null) {
+        log.warn "Reolink ${c.displayName}: ${type} sensitivity not changed -- the camera returned no ${type} sensitivity"
+        return
+    }
+    def channel = c.getDataValue("channel") as Integer
+    boolean ok = motion ?
+        writeSetting(c, "SetMdAlarm", [MdAlarm: [channel: channel, useNewSens: 1, newSens: [sensDef: 51 - level]]], "motion sensitivity", level) :
+        writeSetting(c, "SetAiAlarm", [AiAlarm: [channel: channel, ai_type: SENSITIVITY_AI_TYPES[type], sensitivity: level]], "${type} sensitivity", level)
+    if (ok) c.receiveCameraSettings([("${type}Sensitivity".toString()): level])
+}
+
+/** The camera's sensitivity on the Reolink app's scale; null if it doesn't report one. */
+private Integer readSensitivity(c, String type) {
+    def sourceId = c.getDataValue("sourceId") as Integer
+    def channel = c.getDataValue("channel") as Integer
+    if (type == "motion") {
+        def sens = settingBlock(reolinkApiCall(sourceId, "GetMdAlarm", [:], channel), "MdAlarm")?.newSens
+        Integer raw = (sens instanceof Map) ? toIntOrNull(sens.sensDef) : null
+        return raw == null ? null : 51 - raw
+    }
+    return toIntOrNull(settingBlock(reolinkApiCall(sourceId, "GetAiAlarm", [ai_type: SENSITIVITY_AI_TYPES[type]], channel), "AiAlarm")?.sensitivity)
+}
+
+/** Reads volume and the sensitivities this camera supports. */
+private void readCameraSettings(c) {
+    String features = c.currentValue("supportedFeatures")?.toString() ?: ""
+    Map found = [motionSensitivity: readSensitivity(c, "motion")]
+    [person: "Person Detection", vehicle: "Vehicle Detection", pet: "Pet Detection"].each { type, feature ->
+        if (features.contains(feature)) found["${type}Sensitivity".toString()] = readSensitivity(c, type)
+    }
+    if (features.contains("Siren")) {
+        found.volume = toIntOrNull(settingBlock(reolinkApiCall(c.getDataValue("sourceId") as Integer, "GetAudioCfg", [:],
+            c.getDataValue("channel") as Integer), "AudioCfg")?.volume)
+    }
+    c.receiveCameraSettings(found)
+}
+
+/** The settings block of a Get reply, whatever its case. */
+private Map settingBlock(reply, String name) {
+    if (!(reply instanceof Map)) return null
+    String key = reply.keySet().find { it.toString().equalsIgnoreCase(name) }
+    return (key && reply[key] instanceof Map) ? reply[key] as Map : null
+}
+
+/** Sends a settings write and logs the outcome; true if the camera accepted it. */
+private boolean writeSetting(c, String cmd, Map param, String what, value) {
+    def out = reolinkApiOutcome(c.getDataValue("sourceId") as Integer, cmd, param, null)
+    if (out.value == null) {
+        log.warn "Reolink ${c.displayName}: ${what} not changed -- the camera rejected the request" +
+            (out.rspCode != null ? " (rspCode ${out.rspCode})" : "") + " (Full logging shows its reply)"
+        return false
+    }
+    logNormal "Reolink ${c.displayName}: ${what} set to ${value}"
+    return true
+}
+
 /**
  * Spotlight mode (WhiteLed "mode": 1 Night Smart, 2 on at night, 3 schedule, as in reolink_aio), with
  * optional brightness and schedule in the same write. HTTP only, like brightness.
@@ -4834,6 +4950,10 @@ private void reportWhiteLed(c, Map wl) {
         if (motionBright != null) c.receiveSpotlightMotionBrightness(motionBright)
     }
     Map s = [:]
+    if (wl.NewLightAlarm instanceof Map) {
+        Integer lightMode = toIntOrNull((wl.NewLightAlarm as Map).lightMode)
+        if (lightMode != null) s.motionMode = lightMode == 0 ? "flash" : "stay on"
+    }
     if (wl.LightingSchedule instanceof Map) s.schedule = scheduleText(wl.LightingSchedule as Map)
     c.receiveSpotlightSettings(s)
 }

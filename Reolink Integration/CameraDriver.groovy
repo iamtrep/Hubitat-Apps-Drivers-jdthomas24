@@ -77,11 +77,17 @@ metadata {
         attribute "spotlightAuto", "enum", ["on", "off"]
         attribute "spotlightBrightness", "number"
         attribute "spotlightMotionBrightness", "number"
+        attribute "spotlightMotionMode", "enum", ["stay on", "flash"]
         attribute "spotlightMode", "string"
         attribute "spotlightSchedule", "string"
         attribute "manualRecord", "enum", ["on", "off"]
         attribute "nightVision", "enum", ["auto", "on", "off"]
         attribute "siren", "enum", ["on", "off"]
+        attribute "volume", "number"
+        attribute "motionSensitivity", "number"
+        attribute "personSensitivity", "number"
+        attribute "vehicleSensitivity", "number"
+        attribute "petSensitivity", "number"
         attribute "ptzCalibrationStatus", "enum", ["unknown", "required", "running", "done"]
         attribute "supportedFeatures", "string"
         attribute "pirEnabled", "enum", ["true", "false"]
@@ -100,7 +106,7 @@ metadata {
             [name: "name", type: "STRING", description: "Optional, used by save here"]]
         command "setSpotlight", [[name: "mode", type: "ENUM",
             description: "Auto on/off: whether motion turns the light on at night. Night smart, on at night and schedule pick the camera's mode.",
-            constraints: ["on", "off", "auto on", "auto off", "night smart", "on at night", "schedule", "brightness only", "motion brightness only"]],
+            constraints: ["on", "off", "auto on", "auto off", "night smart", "on at night", "schedule", "brightness only", "motion brightness only", "motion stay on", "motion flash"]],
             [name: "brightness", type: "NUMBER", description: "Optional, 1 to 100 (%). Manual and on-at-night level; with motion brightness only, the level when motion turns the light on"],
             [name: "from", type: "STRING", description: "Schedule only, optional, HH:mm"],
             [name: "to", type: "STRING", description: "Schedule only, optional, HH:mm"]]
@@ -109,6 +115,9 @@ metadata {
             [name: "seconds", type: "NUMBER", description: "Optional, 1 to 600 (default 600)"]]
         command "setNightVision", [[name: "mode", type: "ENUM", constraints: ["auto", "on", "off"]]]
         command "setSiren", [[name: "state", type: "ENUM", constraints: ["on", "off"]]]
+        command "setVolume", [[name: "volume", type: "NUMBER", description: "0 to 100. Siren and two-way talk."]]
+        command "setSensitivity", [[name: "type", type: "ENUM", constraints: ["motion", "person", "vehicle", "pet"]],
+            [name: "level", type: "NUMBER", description: "As in the Reolink app: motion 1 to 50, the others 0 to 100. Higher is more sensitive."]]
         command "setPir", [[name: "state", type: "ENUM", description: "PIR motion trigger (battery cameras)",
             constraints: ["on", "off"]]]
     }
@@ -336,6 +345,10 @@ def setSpotlight(mode, brightness = null, from = null, to = null) {
         parent?.componentSetSpotlightMotionBrightness(this, level, device.deviceNetworkId)
         return
     }
+    if (m in ["motion stay on", "motion flash"]) {
+        parent?.componentSetSpotlightMotionMode(this, m == "motion flash", device.deviceNetworkId)
+        return
+    }
     if (!(m in ["on", "off", "auto on", "auto off"])) { log.warn "${device.displayName}: unknown spotlight mode '${mode}'"; return }
     // Brightness first, so "on" comes on at the new level.
     if (level != null) parent?.componentSetSpotlightBrightness(this, level, device.deviceNetworkId)
@@ -370,6 +383,16 @@ def setNightVision(mode) {
 
 def setSiren(value) {
     if (value?.toString()?.toLowerCase() == "on") sirenOn() else sirenOff()
+}
+
+def setVolume(volume) {
+    Integer level = toWholeNumber(volume, "volume", 0)
+    if (level != null) parent?.componentSetVolume(this, level, device.deviceNetworkId)
+}
+
+def setSensitivity(type, level) {
+    Integer n = toWholeNumber(level, "sensitivity", 0)
+    if (n != null) parent?.componentSetSensitivity(this, type?.toString()?.toLowerCase(), n, device.deviceNetworkId)
 }
 
 def setPir(value) {
@@ -522,6 +545,12 @@ def receiveSpotlightMotionBrightness(Integer level) {
 /** The camera's confirmed light schedule ("18:00-06:00"), as read or as accepted. */
 def receiveSpotlightSettings(Map s) {
     if (s?.schedule != null) sendIfChanged("spotlightSchedule", s.schedule)
+    if (s?.motionMode != null) sendIfChanged("spotlightMotionMode", s.motionMode)
+}
+
+/** Volume and sensitivities by attribute name, as read or as accepted. */
+def receiveCameraSettings(Map s) {
+    s?.each { name, value -> if (value != null) sendIfChanged(name.toString(), value) }
 }
 
 /** v1.6.6: called once the device confirms the change (failures are logged by the app). */
